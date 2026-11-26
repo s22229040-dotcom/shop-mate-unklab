@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { supabase } from '../supabaseClient';
 
 export default function SellerDashboard() {
   const navigate = useNavigate();
@@ -68,7 +69,7 @@ export default function SellerDashboard() {
     };
   }, []);
 
-  // State produk tenant kosong di awal dan disinkronkan dengan localStorage
+  // State produk tenant disinkronkan dengan Supabase (products) & localStorage
   const [products, setProducts] = useState(() => {
     const saved = localStorage.getItem('shopmate_products');
     if (saved) {
@@ -81,6 +82,33 @@ export default function SellerDashboard() {
     }
     return [];
   });
+
+  useEffect(() => {
+    const fetchProductsFromSupabase = async () => {
+      const { data, error } = await supabase
+        .from('products')
+        .select('*')
+        .order('id', { ascending: false });
+
+      if (error) {
+        console.error('Supabase fetch products error:', error);
+        return;
+      }
+
+      if (Array.isArray(data)) {
+        const normalized = data.map((item) => ({
+          ...item,
+          img: item.img || item.image || '',
+          desc: item.desc || item.description || '',
+          isActive: item.is_active !== undefined ? item.is_active : item.isActive !== false
+        }));
+        setProducts(normalized);
+        localStorage.setItem('shopmate_products', JSON.stringify(normalized));
+      }
+    };
+
+    fetchProductsFromSupabase();
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('shopmate_products', JSON.stringify(products));
@@ -182,7 +210,7 @@ export default function SellerDashboard() {
     return () => clearInterval(interval);
   }, []);
 
-  const handleSaveProduct = (e) => {
+  const handleSaveProduct = async (e) => {
     e.preventDefault();
     const chosenCategory = newProduct.category || categoriesList[0]?.name;
     if (!chosenCategory) {
@@ -190,41 +218,96 @@ export default function SellerDashboard() {
       return;
     }
 
+    const imageUrl =
+      newProduct.img ||
+      editingProduct?.img ||
+      'https://images.unsplash.com/photo-1548839140-29a749e1cf4d?q=80&w=400&auto=format&fit=crop';
+    const productDesc =
+      newProduct.desc || 'Produk berkualitas pilihan civitas akademika UNKLAB.';
+
     let updatedProducts;
 
     if (editingProduct) {
+      const { data: updatedRow, error } = await supabase
+        .from('products')
+        .update({
+          name: newProduct.name,
+          price: Number(newProduct.price),
+          stock: Number(newProduct.stock),
+          category: chosenCategory,
+          img: imageUrl,
+          desc: productDesc,
+          tenant: sellerProfile.tenantName,
+          seller_phone: sellerProfile.phone
+        })
+        .eq('id', editingProduct.id)
+        .select()
+        .single();
+
+      if (error) {
+        console.error('Supabase update product error:', error);
+        alert(`Gagal memperbarui produk di Supabase: ${error.message}`);
+        return;
+      }
+
       updatedProducts = products.map((p) =>
         p.id === editingProduct.id
           ? {
               ...p,
               ...newProduct,
+              ...(updatedRow || {}),
               category: chosenCategory,
               price: Number(newProduct.price),
               stock: Number(newProduct.stock),
               tenant: sellerProfile.tenantName,
               sellerPhone: sellerProfile.phone,
-              img: newProduct.img || p.img
+              img: updatedRow?.img || imageUrl,
+              desc: updatedRow?.desc || productDesc,
+              isActive: updatedRow?.is_active !== undefined ? updatedRow.is_active : p.isActive
             }
           : p
       );
       setEditingProduct(null);
       alert('Produk berhasil diperbarui dan disinkronkan ke pembeli!');
     } else {
+      const { data: insertedRow, error } = await supabase
+        .from('products')
+        .insert([
+          {
+            name: newProduct.name,
+            price: Number(newProduct.price),
+            stock: Number(newProduct.stock),
+            category: chosenCategory,
+            img: imageUrl,
+            desc: productDesc,
+            tenant: sellerProfile.tenantName,
+            seller_phone: sellerProfile.phone,
+            is_active: true
+          }
+        ])
+        .select()
+        .single();
+
+      if (error) {
+        console.error('Supabase insert product error:', error);
+        alert(`Gagal menyimpan produk ke Supabase: ${error.message}`);
+        return;
+      }
+
       const productToAdd = {
-        id: Date.now(),
+        ...(insertedRow || {}),
+        id: insertedRow?.id || Date.now(),
         ...newProduct,
         category: chosenCategory,
         price: Number(newProduct.price),
         stock: Number(newProduct.stock),
         tenant: sellerProfile.tenantName,
         sellerPhone: sellerProfile.phone,
-        img:
-          newProduct.img ||
-          'https://images.unsplash.com/photo-1548839140-29a749e1cf4d?q=80&w=400&auto=format&fit=crop',
-        desc: newProduct.desc || 'Produk berkualitas pilihan civitas akademika UNKLAB.',
-        isActive: true
+        img: insertedRow?.img || imageUrl,
+        desc: insertedRow?.desc || productDesc,
+        isActive: insertedRow?.is_active !== undefined ? insertedRow.is_active : true
       };
-      updatedProducts = [...products, productToAdd];
+      updatedProducts = [productToAdd, ...products];
       alert('Produk baru berhasil ditambahkan ke katalog toko!');
     }
 
@@ -255,8 +338,15 @@ export default function SellerDashboard() {
     setIsAddModal(true);
   };
 
-  const handleDeleteProduct = (id) => {
+  const handleDeleteProduct = async (id) => {
     if (window.confirm('Yakin ingin menghapus produk ini dari katalog?')) {
+      const { error } = await supabase.from('products').delete().eq('id', id);
+      if (error) {
+        console.error('Supabase delete product error:', error);
+        alert(`Gagal menghapus produk di Supabase: ${error.message}`);
+        return;
+      }
+
       const filtered = products.filter((p) => p.id !== id);
       setProducts(filtered);
       localStorage.setItem('shopmate_products', JSON.stringify(filtered));
@@ -264,11 +354,24 @@ export default function SellerDashboard() {
     }
   };
 
-  const toggleProductStatus = (id) => {
+  const toggleProductStatus = async (id) => {
+    const target = products.find((p) => p.id === id);
+    const nextActive = target ? target.isActive === false : true;
+
+    const { error } = await supabase
+      .from('products')
+      .update({ is_active: nextActive })
+      .eq('id', id);
+
+    if (error) {
+      console.error('Supabase toggle status error:', error);
+      alert(`Gagal memperbarui status produk di Supabase: ${error.message}`);
+      return;
+    }
+
     const updatedProducts = products.map((p) => {
       if (p.id === id) {
-        const newStatus = p.isActive === false ? true : false;
-        return { ...p, isActive: newStatus };
+        return { ...p, isActive: nextActive };
       }
       return p;
     });
@@ -599,19 +702,19 @@ export default function SellerDashboard() {
                       onClick={() => updateOrderStatus(ord.id, 'Sedang Disiapkan')}
                       className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs cursor-pointer"
                     >
-                      1. Siapkan Pesanan
+1. Siapkan Pesanan
                     </button>
                     <button
                       onClick={() => updateOrderStatus(ord.id, 'Sedang Diantar Kurir')}
                       className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-xs cursor-pointer"
                     >
-                      2. Kirim Kurir
+2. Kirim Kurir
                     </button>
                     <button
                       onClick={() => updateOrderStatus(ord.id, 'Selesai diantar')}
                       className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs cursor-pointer"
                     >
-                      3. Selesai ✓
+3. Selesai ✓
                     </button>
                   </div>
                 </div>
