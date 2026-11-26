@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { supabase } from '../supabaseClient';
 
 export default function AdminDashboard() {
   const navigate = useNavigate();
@@ -85,21 +86,60 @@ export default function AdminDashboard() {
     confirmPassword: ''
   });
 
-  // Terisi jika ada pendaftaran pembeli/penjual (tersimpan di localStorage)
-  const [users, setUsers] = useState(() => {
-    const saved = localStorage.getItem('shopmate_admin_users');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch (e) {}
-    }
-    return [];
-  });
+  // Pengguna diambil langsung dari Supabase agar sinkron lintas perangkat
+  const [users, setUsers] = useState([]);
+  const [loadingUsers, setLoadingUsers] = useState(true);
 
   useEffect(() => {
-    localStorage.setItem('shopmate_admin_users', JSON.stringify(users));
-  }, [users]);
+    let isMounted = true;
+
+    const fetchUsersFromSupabase = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('users')
+          .select('*');
+
+        if (!isMounted) return;
+
+        if (error) {
+          console.error('Gagal mengambil data users dari Supabase:', error.message);
+        } else if (Array.isArray(data)) {
+          setUsers(data);
+        }
+      } catch (err) {
+        console.error('Error fetchUsersFromSupabase:', err);
+      } finally {
+        if (isMounted) setLoadingUsers(false);
+      }
+    };
+
+    fetchUsersFromSupabase();
+    const interval = setInterval(fetchUsersFromSupabase, 5000);
+
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+    };
+  }, []);
+
+  const handleDeleteUser = async (userObj, idx) => {
+    const userId = userObj?.id ?? userObj?.user_id;
+
+    if (userId !== undefined && userId !== null) {
+      const { error } = await supabase
+        .from('users')
+        .delete()
+        .eq('id', userId);
+
+      if (error) {
+        alert('Gagal menghapus pengguna di Supabase: ' + error.message);
+        return;
+      }
+    }
+
+    setUsers((prev) => prev.filter((_, i) => i !== idx));
+    alert('Akun pengguna dihapus.');
+  };
 
   // Kelola kategori: tambah & hapus, tersinkron ke penjual & pembeli
   const [categories, setCategories] = useState(() => {
@@ -335,7 +375,9 @@ export default function AdminDashboard() {
                 <p className={`text-xs font-semibold mb-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
                   Total Pengguna Aktif
                 </p>
-                <h3 className={`text-3xl font-black ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{users.length}</h3>
+                <h3 className={`text-3xl font-black ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                  {loadingUsers ? '...' : users.length}
+                </h3>
                 <span className="text-[10px] text-emerald-500 font-bold mt-2 inline-block">
                   Mahasiswa & Staff UNKLAB
                 </span>
@@ -433,9 +475,13 @@ export default function AdminDashboard() {
             <h3 className={`text-sm font-black mb-4 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
               Manajemen Pengguna Civitas Akademika
             </h3>
-            {users.length === 0 ? (
+            {loadingUsers ? (
               <p className={`text-xs text-center py-8 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                Belum ada pengguna yang mendaftar (pembeli/penjual).
+                Memuat data pengguna dari Supabase...
+              </p>
+            ) : users.length === 0 ? (
+              <p className={`text-xs text-center py-8 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                Belum ada pengguna yang terdaftar di database.
               </p>
             ) : (
               <div className="overflow-x-auto">
@@ -450,20 +496,19 @@ export default function AdminDashboard() {
                   </thead>
                   <tbody className={`divide-y ${isDarkMode ? 'divide-slate-800 text-slate-300' : 'divide-slate-200 text-slate-700'}`}>
                     {users.map((u, idx) => (
-                      <tr key={u.id || idx}>
-                        <td className={`py-3.5 font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{u.name}</td>
-                        <td>{u.email}</td>
+                      <tr key={u.id || u.user_id || idx}>
+                        <td className={`py-3.5 font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                          {u.name || u.full_name || '-'}
+                        </td>
+                        <td>{u.email || '-'}</td>
                         <td>
                           <span className="px-2.5 py-1 bg-amber-400/20 text-amber-500 font-bold rounded-lg text-[10px]">
-                            {u.role}
+                            {u.role || '-'}
                           </span>
                         </td>
                         <td className="py-3.5 text-right">
                           <button
-                            onClick={() => {
-                              setUsers(users.filter((_, i) => i !== idx));
-                              alert('Akun pengguna dihapus.');
-                            }}
+                            onClick={() => handleDeleteUser(u, idx)}
                             className="px-3 py-1 bg-red-600/20 text-red-500 font-bold rounded-xl cursor-pointer"
                           >
                             Hapus
