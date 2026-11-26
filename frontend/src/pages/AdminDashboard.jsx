@@ -141,63 +141,124 @@ export default function AdminDashboard() {
     alert('Akun pengguna dihapus.');
   };
 
-  // Kelola kategori: tambah & hapus, tersinkron ke penjual & pembeli
-  const [categories, setCategories] = useState(() => {
-    const saved = localStorage.getItem('shopmate_admin_categories');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch (e) {}
-    }
-    return [];
-  });
-
+  // Kelola kategori dari Supabase (tambah & hapus lintas perangkat)
+  const [categories, setCategories] = useState([]);
+  const [loadingCategories, setLoadingCategories] = useState(true);
   const [newCategoryName, setNewCategoryName] = useState('');
 
   useEffect(() => {
-    localStorage.setItem('shopmate_admin_categories', JSON.stringify(categories));
-  }, [categories]);
+    let isMounted = true;
 
-  const handleAddCategory = (e) => {
-    e.preventDefault();
-    if (!newCategoryName.trim()) return;
-    setCategories([
-      ...categories,
-      { id: Date.now(), name: newCategoryName.trim(), inUse: true }
-    ]);
-    setNewCategoryName('');
-    alert('Kategori berhasil ditambahkan!');
-  };
-
-  const handleDeleteCategory = (id) => {
-    setCategories(categories.filter((c) => c.id !== id));
-  };
-
-  // Transaksi terhubung dari localStorage jika pembeli melakukan checkout
-  const [transactions, setTransactions] = useState(() => {
-    const saved = localStorage.getItem('shopmate_admin_transactions');
-    if (saved) {
+    const fetchCategoriesFromSupabase = async () => {
       try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch (e) {}
-    }
-    return [];
-  });
+        const { data, error } = await supabase
+          .from('categories')
+          .select('*')
+          .order('id', { ascending: true });
 
-  useEffect(() => {
-    const syncTransactions = () => {
-      const saved = localStorage.getItem('shopmate_admin_transactions');
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) setTransactions(parsed);
-        } catch (e) {}
+        if (!isMounted) return;
+
+        if (error) {
+          console.error('Gagal mengambil kategori dari Supabase:', error.message);
+        } else if (Array.isArray(data)) {
+          setCategories(data);
+          localStorage.setItem('shopmate_admin_categories', JSON.stringify(data));
+        }
+      } catch (err) {
+        console.error('Error fetchCategoriesFromSupabase:', err);
+      } finally {
+        if (isMounted) setLoadingCategories(false);
       }
     };
-    const interval = setInterval(syncTransactions, 1000);
-    return () => clearInterval(interval);
+
+    fetchCategoriesFromSupabase();
+    const interval = setInterval(fetchCategoriesFromSupabase, 5000);
+
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+    };
+  }, []);
+
+  const handleAddCategory = async (e) => {
+    e.preventDefault();
+    const trimmedName = newCategoryName.trim();
+    if (!trimmedName) return;
+
+    const { data, error } = await supabase
+      .from('categories')
+      .insert([{ name: trimmedName }])
+      .select();
+
+    if (error) {
+      alert('Gagal menambah kategori ke Supabase: ' + error.message);
+      return;
+    }
+
+    if (Array.isArray(data) && data.length > 0) {
+      const updated = [...categories, ...data];
+      setCategories(updated);
+      localStorage.setItem('shopmate_admin_categories', JSON.stringify(updated));
+    }
+
+    setNewCategoryName('');
+    alert('Kategori berhasil ditambahkan ke database!');
+  };
+
+  const handleDeleteCategory = async (categoryObj) => {
+    const categoryId = categoryObj?.id;
+    if (categoryId === undefined || categoryId === null) return;
+
+    const { error } = await supabase
+      .from('categories')
+      .delete()
+      .eq('id', categoryId);
+
+    if (error) {
+      alert('Gagal menghapus kategori di Supabase: ' + error.message);
+      return;
+    }
+
+    const updated = categories.filter((c) => c.id !== categoryId);
+    setCategories(updated);
+    localStorage.setItem('shopmate_admin_categories', JSON.stringify(updated));
+  };
+
+  // Transaksi diambil langsung dari Supabase agar sinkron lintas perangkat
+  const [transactions, setTransactions] = useState([]);
+  const [loadingTransactions, setLoadingTransactions] = useState(true);
+
+  useEffect(() => {
+    let isMounted = true;
+
+    const fetchTransactionsFromSupabase = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('transactions')
+          .select('*')
+          .order('id', { ascending: false });
+
+        if (!isMounted) return;
+
+        if (error) {
+          console.error('Gagal mengambil transaksi dari Supabase:', error.message);
+        } else if (Array.isArray(data)) {
+          setTransactions(data);
+        }
+      } catch (err) {
+        console.error('Error fetchTransactionsFromSupabase:', err);
+      } finally {
+        if (isMounted) setLoadingTransactions(false);
+      }
+    };
+
+    fetchTransactionsFromSupabase();
+    const interval = setInterval(fetchTransactionsFromSupabase, 5000);
+
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+    };
   }, []);
 
   // State untuk Manajemen QRIS Pembayaran Pusat (Tersinkronisasi via localStorage)
@@ -216,7 +277,10 @@ export default function AdminDashboard() {
     alert('Barcode QRIS pembayaran pusat berhasil diperbarui dan disinkronkan ke seluruh pembeli!');
   };
 
-  const totalRevenue = transactions.reduce((sum, t) => sum + Number(t.total || 0), 0);
+  const totalRevenue = transactions.reduce(
+    (sum, t) => sum + Number(t.total ?? t.total_amount ?? t.amount ?? 0),
+    0
+  );
 
   const handlePasswordChange = (e) => {
     e.preventDefault();
@@ -391,7 +455,7 @@ export default function AdminDashboard() {
                   Total Pendapatan Bruto
                 </p>
                 <h3 className="text-2xl font-black text-amber-500 mt-1">
-                  Rp {totalRevenue.toLocaleString('id-ID')}
+                  {loadingTransactions ? '...' : `Rp ${totalRevenue.toLocaleString('id-ID')}`}
                 </h3>
                 <span className="text-[10px] text-emerald-500 font-bold mt-2 inline-block">
                   QRIS & COD Terverifikasi
@@ -406,7 +470,7 @@ export default function AdminDashboard() {
                   Komisi Platform (2.5%)
                 </p>
                 <h3 className="text-2xl font-black text-emerald-500 mt-1">
-                  Rp {(totalRevenue * 0.025).toLocaleString('id-ID')}
+                  {loadingTransactions ? '...' : `Rp ${(totalRevenue * 0.025).toLocaleString('id-ID')}`}
                 </h3>
                 <span className={`text-[10px] font-bold mt-2 inline-block ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
                   Kas Kemahasiswaan Kampus
@@ -552,21 +616,25 @@ export default function AdminDashboard() {
               </button>
             </form>
             <div className="space-y-3 text-xs">
-              {categories.length === 0 ? (
+              {loadingCategories ? (
                 <p className={`text-center py-6 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                  Belum ada kategori. Tambahkan kategori agar muncul di penjual & pembeli.
+                  Memuat kategori dari Supabase...
+                </p>
+              ) : categories.length === 0 ? (
+                <p className={`text-center py-6 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                  Belum ada kategori. Tambahkan kategori agar tersimpan di database.
                 </p>
               ) : (
-                categories.map((c) => (
+                categories.map((c, idx) => (
                   <div
-                    key={c.id}
+                    key={c.id ?? idx}
                     className={`flex justify-between items-center p-4 rounded-2xl border ${
                       isDarkMode ? 'bg-slate-900 border-slate-700' : 'bg-slate-50 border-slate-200'
                     }`}
                   >
                     <span className={`font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{c.name}</span>
                     <button
-                      onClick={() => handleDeleteCategory(c.id)}
+                      onClick={() => handleDeleteCategory(c)}
                       className="px-3 py-1 bg-red-600/20 text-red-500 font-bold rounded-xl cursor-pointer"
                     >
                       Hapus
@@ -587,9 +655,13 @@ export default function AdminDashboard() {
             <h3 className={`text-sm font-black mb-4 ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
               Rekapitulasi Transaksi Pembeli & Penjual
             </h3>
-            {transactions.length === 0 ? (
+            {loadingTransactions ? (
               <p className={`text-xs text-center py-8 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                Belum ada transaksi tercatat.
+                Memuat transaksi dari Supabase...
+              </p>
+            ) : transactions.length === 0 ? (
+              <p className={`text-xs text-center py-8 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                Belum ada transaksi tercatat di database.
               </p>
             ) : (
               <div className="overflow-x-auto text-xs">
@@ -603,16 +675,19 @@ export default function AdminDashboard() {
                     </tr>
                   </thead>
                   <tbody className={`divide-y ${isDarkMode ? 'divide-slate-800 text-slate-300' : 'divide-slate-200 text-slate-700'}`}>
-                    {transactions.map((t, idx) => (
-                      <tr key={t.id || idx}>
-                        <td className="py-3 font-bold text-amber-500">{t.id}</td>
-                        <td>{t.buyer}</td>
-                        <td>{t.seller}</td>
-                        <td className={`font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
-                          Rp {Number(t.total || 0).toLocaleString('id-ID')}
-                        </td>
-                      </tr>
-                    ))}
+                    {transactions.map((t, idx) => {
+                      const trxTotal = Number(t.total ?? t.total_amount ?? t.amount ?? 0);
+                      return (
+                        <tr key={t.id ?? idx}>
+                          <td className="py-3 font-bold text-amber-500">{t.id}</td>
+                          <td>{t.buyer || t.buyer_name || '-'}</td>
+                          <td>{t.seller || t.seller_name || t.tenant || '-'}</td>
+                          <td className={`font-extrabold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+                            Rp {trxTotal.toLocaleString('id-ID')}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
