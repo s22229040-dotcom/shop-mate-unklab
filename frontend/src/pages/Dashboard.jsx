@@ -121,6 +121,7 @@ export default function Dashboard() {
   const [cart, setCart] = useState([]);
   const [isCheckoutModal, setIsCheckoutModal] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState('QRIS');
+  const [isSubmittingCheckout, setIsSubmittingCheckout] = useState(false);
 
   // State Profil dengan Fitur Edit Profil
   const [isEditingProfile, setIsEditingProfile] = useState(false);
@@ -215,49 +216,76 @@ export default function Dashboard() {
     setCart(cart.filter(item => item.id !== id));
   };
 
-  const confirmCheckout = () => {
+  const confirmCheckout = async () => {
+    if (isSubmittingCheckout) return;
+
     const selectedItems = cart.filter(i => i.selected);
     if (selectedItems.length === 0) {
       alert('Pilih minimal satu produk yang ingin dibeli terlebih dahulu!');
       return;
     }
 
-    const totalAmount = selectedItems.reduce((sum, i) => sum + (Number(i.price) * i.qty), 0);
-    const orderId = `ORD-${Math.floor(1000 + Math.random() * 9000)}`;
-    const newOrder = {
-      id: orderId,
-      item: selectedItems.map(i => `${i.name} (${i.qty}x)`).join(', '),
-      total: `Rp ${totalAmount.toLocaleString()}`,
-      payment: paymentMethod === 'QRIS' ? 'QRIS (Verified)' : 'Cash on Delivery (COD)',
-      status: 'Menunggu Konfirmasi Tenant',
-      notification: 'Pesanan diterima oleh sistem. Tenant sedang menyiapkan pesanan Anda.'
-    };
+    setIsSubmittingCheckout(true);
 
-    const updatedOrders = [newOrder, ...orders];
-    setOrders(updatedOrders);
-    localStorage.setItem('shopmate_orders', JSON.stringify(updatedOrders));
-
-    // Sinkronkan transaksi baru ke Laporan Transaksi Admin
     try {
-      const existingTrx = JSON.parse(localStorage.getItem('shopmate_admin_transactions') || '[]');
-      const sellerNames = [...new Set(selectedItems.map(i => i.tenant).filter(Boolean))].join(', ') || 'Tenant Kampus';
-      const newTrx = {
-        id: orderId,
+      const totalAmount = selectedItems.reduce(
+        (sum, i) => sum + (Number(i.price || 0) * Number(i.qty || 1)),
+        0
+      );
+      const sellerNames =
+        [...new Set(selectedItems.map(i => i.tenant).filter(Boolean))].join(', ') ||
+        'Tenant Kampus';
+      const itemSummary = selectedItems.map(i => `${i.name} (${i.qty}x)`).join(', ');
+      const initialStatus = 'Menunggu Konfirmasi Tenant';
+
+      const payload = {
         buyer: userProfile.name || 'Civitas UNKLAB',
         seller: sellerNames,
         total: totalAmount,
-        payment: paymentMethod
+        payment: paymentMethod,
+        status: initialStatus
       };
-      const updatedTrx = Array.isArray(existingTrx) ? [newTrx, ...existingTrx] : [newTrx];
-      localStorage.setItem('shopmate_admin_transactions', JSON.stringify(updatedTrx));
-    } catch (e) {
-      console.error(e);
-    }
 
-    setCart(cart.filter(i => !i.selected));
-    setIsCheckoutModal(false);
-    setActiveTab('pesanan');
-    alert(`Checkout Berhasil via ${paymentMethod}!`);
+      const { data, error } = await supabase
+        .from('transactions')
+        .insert([payload])
+        .select();
+
+      if (error) {
+        console.error('Gagal menyimpan transaksi ke Supabase:', error.message);
+        alert('Gagal menyimpan transaksi ke database: ' + error.message);
+        setIsSubmittingCheckout(false);
+        return;
+      }
+
+      const insertedTrx = Array.isArray(data) && data.length > 0 ? data[0] : null;
+      const displayOrderId = insertedTrx?.id
+        ? `TRX-${insertedTrx.id}`
+        : `ORD-${Math.floor(1000 + Math.random() * 9000)}`;
+
+      const newOrder = {
+        id: displayOrderId,
+        item: itemSummary,
+        total: `Rp ${totalAmount.toLocaleString('id-ID')}`,
+        payment: paymentMethod === 'QRIS' ? 'QRIS (Verified)' : 'Cash on Delivery (COD)',
+        status: initialStatus,
+        notification: 'Pesanan diterima oleh sistem. Tenant sedang menyiapkan pesanan Anda.'
+      };
+
+      const updatedOrders = [newOrder, ...orders];
+      setOrders(updatedOrders);
+      localStorage.setItem('shopmate_orders', JSON.stringify(updatedOrders));
+
+      setCart(cart.filter(i => !i.selected));
+      setIsCheckoutModal(false);
+      setActiveTab('pesanan');
+      alert(`Checkout Berhasil via ${paymentMethod} dan tersimpan ke database!`);
+    } catch (err) {
+      console.error('Error saat checkout:', err);
+      alert('Terjadi kesalahan saat memproses checkout.');
+    } finally {
+      setIsSubmittingCheckout(false);
+    }
   };
 
   const handleLogout = () => {
@@ -782,15 +810,17 @@ export default function Dashboard() {
             <div className={`flex gap-3 pt-4 border-t ${isDarkMode ? 'border-slate-800' : 'border-slate-200'}`}>
               <button
                 onClick={() => setIsCheckoutModal(false)}
+                disabled={isSubmittingCheckout}
                 className={`flex-1 py-3 font-bold rounded-xl text-xs cursor-pointer ${isDarkMode ? 'bg-slate-800 text-slate-300' : 'bg-slate-200 text-slate-800'}`}
               >
                 Batal
               </button>
               <button
                 onClick={confirmCheckout}
-                className="flex-1 py-3 bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-extrabold rounded-xl text-xs cursor-pointer shadow"
+                disabled={isSubmittingCheckout}
+                className="flex-1 py-3 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-60 text-slate-950 font-extrabold rounded-xl text-xs cursor-pointer shadow"
               >
-                Konfirmasi Selesai ✓
+                {isSubmittingCheckout ? 'Menyimpan...' : 'Konfirmasi Selesai ✓'}
               </button>
             </div>
           </div>
