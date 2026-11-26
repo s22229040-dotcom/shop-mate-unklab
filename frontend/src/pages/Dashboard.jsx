@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
+import { supabase } from '../supabaseClient';
 
 export default function Dashboard() {
   const navigate = useNavigate();
@@ -73,37 +74,41 @@ export default function Dashboard() {
     };
   }, []);
 
-  // Katalog Produk kosong di awal dan disinkronkan dengan localStorage Penjual
-  const [products, setProducts] = useState(() => {
-    const savedProducts = localStorage.getItem('shopmate_products');
-    if (savedProducts) {
-      try {
-        const parsed = JSON.parse(savedProducts);
-        if (Array.isArray(parsed)) return parsed;
-      } catch (e) {
-        console.error(e);
-      }
-    }
-    return [];
-  });
+  // Katalog Produk diambil langsung dari Supabase agar sinkron lintas perangkat
+  const [products, setProducts] = useState([]);
+  const [loadingProducts, setLoadingProducts] = useState(true);
 
-  // Sinkronisasi otomatis setiap ada perubahan produk dari Penjual
   useEffect(() => {
-    const handleStorageChange = () => {
-      const updated = localStorage.getItem('shopmate_products');
-      if (updated) {
-        try {
-          const parsed = JSON.parse(updated);
-          if (Array.isArray(parsed)) setProducts(parsed);
-        } catch (e) {
-          console.error(e);
+    let isMounted = true;
+
+    const fetchProductsFromSupabase = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('products')
+          .select('*')
+          .order('id', { ascending: false });
+
+        if (!isMounted) return;
+
+        if (error) {
+          console.error('Gagal mengambil produk dari Supabase:', error.message);
+        } else if (Array.isArray(data)) {
+          setProducts(data);
         }
+      } catch (err) {
+        console.error('Error fetchProductsFromSupabase:', err);
+      } finally {
+        if (isMounted) setLoadingProducts(false);
       }
     };
-    window.addEventListener('storage', handleStorageChange);
-    const interval = setInterval(handleStorageChange, 1000);
+
+    fetchProductsFromSupabase();
+
+    // Sinkronisasi berkala setiap 5 detik agar perangkat lain ikut terbarui
+    const interval = setInterval(fetchProductsFromSupabase, 5000);
+
     return () => {
-      window.removeEventListener('storage', handleStorageChange);
+      isMounted = false;
       clearInterval(interval);
     };
   }, []);
@@ -260,10 +265,11 @@ export default function Dashboard() {
     navigate('/');
   };
 
-  // FILTER PRODUK: Menyembunyikan produk yang dinonaktifkan oleh penjual (isActive === false)
+  // FILTER PRODUK: Menyembunyikan produk yang dinonaktifkan oleh penjual
   const filteredProducts = products.filter(p => {
-    const isNotDisabled = p.isActive !== false;
-    const matchesSearch = p.name.toLowerCase().includes(searchTerm.toLowerCase());
+    const activeFlag = p.is_active !== undefined ? p.is_active : p.isActive;
+    const isNotDisabled = activeFlag !== false;
+    const matchesSearch = (p.name || '').toLowerCase().includes(searchTerm.toLowerCase());
     const matchesCategory = selectedCategory === 'Semua' || p.category === selectedCategory;
     return isNotDisabled && matchesSearch && matchesCategory;
   });
@@ -385,7 +391,15 @@ export default function Dashboard() {
               </div>
             </div>
 
-            {filteredProducts.length === 0 ? (
+            {loadingProducts ? (
+              <div className={`border rounded-3xl p-12 text-center shadow-lg ${
+                isDarkMode ? 'bg-slate-800/40 border-slate-800' : 'bg-white border-slate-200'
+              }`}>
+                <p className={`text-xs font-bold ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
+                  Memuat produk dari database...
+                </p>
+              </div>
+            ) : filteredProducts.length === 0 ? (
               <div className={`border rounded-3xl p-12 text-center shadow-lg transition-colors duration-300 ${
                 isDarkMode ? 'bg-slate-800/40 border-slate-800' : 'bg-white border-slate-200'
               }`}>
@@ -399,56 +413,69 @@ export default function Dashboard() {
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
-                {filteredProducts.map((p) => (
-                  <div key={p.id} className={`border rounded-2xl overflow-hidden shadow-lg transition flex flex-col justify-between ${
-                    isDarkMode ? 'bg-slate-800/60 border-slate-700/60 hover:border-amber-400/50' : 'bg-white border-slate-200 hover:border-amber-500'
-                  }`}>
-                    <div>
-                      <div 
-                        onClick={() => setSelectedProduct(p)}
-                        className="h-48 overflow-hidden relative cursor-pointer group"
-                      >
-                        <img src={p.img} alt={p.name} className="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
-                        <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
-                          <span className="bg-slate-950/80 text-amber-400 px-3 py-1.5 rounded-xl text-xs font-bold shadow">🔍 Lihat Detail</span>
-                        </div>
-                        <span className="absolute top-3 left-3 px-2.5 py-1 bg-slate-950/80 backdrop-blur-md text-amber-400 font-bold text-[10px] rounded-lg">
-                          {p.category}
-                        </span>
-                      </div>
-
-                      <div className="p-5">
-                        <p className={`text-[10px] font-semibold mb-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Tenant: <span className="text-amber-500 font-bold">{p.tenant}</span></p>
-                        <h3 
+                {filteredProducts.map((p) => {
+                  const imgSrc = p.img || p.image;
+                  const descText = p.desc || p.description || '';
+                  const phone = p.seller_phone || p.sellerPhone || '';
+                  return (
+                    <div key={p.id} className={`border rounded-2xl overflow-hidden shadow-lg transition flex flex-col justify-between ${
+                      isDarkMode ? 'bg-slate-800/60 border-slate-700/60 hover:border-amber-400/50' : 'bg-white border-slate-200 hover:border-amber-500'
+                    }`}>
+                      <div>
+                        <div 
                           onClick={() => setSelectedProduct(p)}
-                          className={`text-sm font-extrabold mb-2 cursor-pointer transition ${isDarkMode ? 'text-white hover:text-amber-400' : 'text-slate-900 hover:text-amber-600'}`}
+                          className="h-48 overflow-hidden relative cursor-pointer group"
                         >
-                          {p.name}
-                        </h3>
-                        <p className="text-sm font-black text-amber-500 mb-2">Rp {Number(p.price).toLocaleString()}</p>
-                        <p className={`text-xs line-clamp-2 mb-3 ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>{p.desc}</p>
-                        
-                        <a
-                          href={`https://wa.me/${p.sellerPhone}?text=Halo%20${encodeURIComponent(p.tenant)},%20saya%20tertarik%20dengan%20produk%20${encodeURIComponent(p.name)}%20di%20Shop-Mate%20UNKLAB.`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-[11px] text-emerald-500 hover:underline font-bold flex items-center gap-1 mb-3"
+                          {imgSrc ? (
+                            <img src={imgSrc} alt={p.name} className="w-full h-full object-cover group-hover:scale-105 transition duration-300" />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center bg-slate-800 text-xs text-slate-400">
+                              Tidak ada gambar
+                            </div>
+                          )}
+                          <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
+                            <span className="bg-slate-950/80 text-amber-400 px-3 py-1.5 rounded-xl text-xs font-bold shadow">🔍 Lihat Detail</span>
+                          </div>
+                          <span className="absolute top-3 left-3 px-2.5 py-1 bg-slate-950/80 backdrop-blur-md text-amber-400 font-bold text-[10px] rounded-lg">
+                            {p.category}
+                          </span>
+                        </div>
+
+                        <div className="p-5">
+                          <p className={`text-[10px] font-semibold mb-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Tenant: <span className="text-amber-500 font-bold">{p.tenant}</span></p>
+                          <h3 
+                            onClick={() => setSelectedProduct(p)}
+                            className={`text-sm font-extrabold mb-2 cursor-pointer transition ${isDarkMode ? 'text-white hover:text-amber-400' : 'text-slate-900 hover:text-amber-600'}`}
+                          >
+                            {p.name}
+                          </h3>
+                          <p className="text-sm font-black text-amber-500 mb-2">Rp {Number(p.price || 0).toLocaleString()}</p>
+                          <p className={`text-xs line-clamp-2 mb-3 ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>{descText}</p>
+                          
+                          {phone && (
+                            <a
+                              href={`https://wa.me/${phone}?text=Halo%20${encodeURIComponent(p.tenant || 'Penjual')},%20saya%20tertarik%20dengan%20produk%20${encodeURIComponent(p.name)}%20di%20Shop-Mate%20UNKLAB.`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-[11px] text-emerald-500 hover:underline font-bold flex items-center gap-1 mb-3"
+                            >
+                              <span>💬</span> Chat WhatsApp Penjual ({phone})
+                            </a>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="p-5 pt-0">
+                        <button
+                          onClick={() => addToCart(p)}
+                          className="w-full bg-amber-400 hover:bg-amber-500 text-slate-950 font-extrabold py-2.5 rounded-xl transition text-xs shadow-lg cursor-pointer flex items-center justify-center gap-2"
                         >
-                          <span>💬</span> Chat WhatsApp Penjual ({p.sellerPhone})
-                        </a>
+                          <span>🛒 + Tambah ke Keranjang</span>
+                        </button>
                       </div>
                     </div>
-
-                    <div className="p-5 pt-0">
-                      <button
-                        onClick={() => addToCart(p)}
-                        className="w-full bg-amber-400 hover:bg-amber-500 text-slate-950 font-extrabold py-2.5 rounded-xl transition text-xs shadow-lg cursor-pointer flex items-center justify-center gap-2"
-                      >
-                        <span>🛒 + Tambah ke Keranjang</span>
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -487,11 +514,13 @@ export default function Dashboard() {
                         onChange={() => toggleSelectCartItem(item.id)}
                         className="w-5 h-5 accent-amber-400 cursor-pointer rounded" 
                       />
-                      <img src={item.img} alt={item.name} className="w-14 h-14 object-cover rounded-xl" />
+                      {(item.img || item.image) && (
+                        <img src={item.img || item.image} alt={item.name} className="w-14 h-14 object-cover rounded-xl" />
+                      )}
                       <div>
                         <span className="text-[10px] text-amber-500 font-semibold">Tenant: {item.tenant}</span>
                         <h4 className={`text-xs font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{item.name}</h4>
-                        <p className={`text-[11px] ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>Rp {Number(item.price).toLocaleString()}</p>
+                        <p className={`text-[11px] ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>Rp {Number(item.price || 0).toLocaleString()}</p>
                       </div>
                     </div>
 
@@ -512,7 +541,7 @@ export default function Dashboard() {
                         </button>
                       </div>
 
-                      <span className={`text-xs font-black w-24 text-right ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Rp {(Number(item.price) * item.qty).toLocaleString()}</span>
+                      <span className={`text-xs font-black w-24 text-right ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Rp {(Number(item.price || 0) * item.qty).toLocaleString()}</span>
 
                       <button 
                         onClick={() => removeFromCart(item.id)}
@@ -528,7 +557,7 @@ export default function Dashboard() {
                 <div className={`pt-6 border-t flex items-center justify-between font-black text-base ${isDarkMode ? 'border-slate-700 text-white' : 'border-slate-200 text-slate-900'}`}>
                   <span>Total Pembayaran (Dipilih):</span>
                   <span className="text-amber-500">
-                    Rp {cart.filter(i => i.selected).reduce((sum, i) => sum + (Number(i.price) * i.qty), 0).toLocaleString()}
+                    Rp {cart.filter(i => i.selected).reduce((sum, i) => sum + (Number(i.price || 0) * i.qty), 0).toLocaleString()}
                   </span>
                 </div>
 
@@ -684,7 +713,9 @@ export default function Dashboard() {
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className={`border rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl transition-colors duration-300 ${isDarkMode ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'}`}>
             <div className="h-64 relative">
-              <img src={selectedProduct.img} alt={selectedProduct.name} className="w-full h-full object-cover" />
+              {(selectedProduct.img || selectedProduct.image) && (
+                <img src={selectedProduct.img || selectedProduct.image} alt={selectedProduct.name} className="w-full h-full object-cover" />
+              )}
               <button 
                 onClick={() => setSelectedProduct(null)}
                 className="absolute top-4 right-4 w-9 h-9 bg-slate-950/80 text-white rounded-full font-bold flex items-center justify-center hover:bg-red-600 transition cursor-pointer"
@@ -698,19 +729,21 @@ export default function Dashboard() {
               </span>
               <h2 className={`text-xl font-black ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>{selectedProduct.name}</h2>
               <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>Penjual: <span className="text-amber-500 font-semibold">{selectedProduct.tenant}</span></p>
-              <p className={`text-xs leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>{selectedProduct.desc}</p>
-              <div className="pt-2">
-                <a
-                  href={`https://wa.me/${selectedProduct.sellerPhone}?text=Halo%20${encodeURIComponent(selectedProduct.tenant)},%20saya%20mau%20bertanya%20tentang%20${encodeURIComponent(selectedProduct.name)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 text-xs font-bold text-emerald-500 bg-emerald-950/20 border border-emerald-500/30 px-4 py-2 rounded-xl"
-                >
-                  <span>💬</span> Hubungi Penjual via WhatsApp ({selectedProduct.sellerPhone})
-                </a>
-              </div>
+              <p className={`text-xs leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>{selectedProduct.desc || selectedProduct.description || ''}</p>
+              {(selectedProduct.seller_phone || selectedProduct.sellerPhone) && (
+                <div className="pt-2">
+                  <a
+                    href={`https://wa.me/${selectedProduct.seller_phone || selectedProduct.sellerPhone}?text=Halo%20${encodeURIComponent(selectedProduct.tenant || 'Penjual')},%20saya%20mau%20bertanya%20tentang%20${encodeURIComponent(selectedProduct.name)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 text-xs font-bold text-emerald-500 bg-emerald-950/20 border border-emerald-500/30 px-4 py-2 rounded-xl"
+                  >
+                    <span>💬</span> Hubungi Penjual via WhatsApp ({selectedProduct.seller_phone || selectedProduct.sellerPhone})
+                  </a>
+                </div>
+              )}
               <div className={`flex items-center justify-between pt-4 border-t ${isDarkMode ? 'border-slate-800' : 'border-slate-200'}`}>
-                <span className="text-lg font-black text-amber-500">Rp {Number(selectedProduct.price).toLocaleString()}</span>
+                <span className="text-lg font-black text-amber-500">Rp {Number(selectedProduct.price || 0).toLocaleString()}</span>
                 <button
                   onClick={() => {
                     addToCart(selectedProduct);
